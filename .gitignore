@@ -1,0 +1,35 @@
+# build outputs
+build/
+build_*/
+dist/
+*.apk
+*.apks
+*.idsig
+*.dex
+*.class
+
+# third-party libs (download from Maven Central, see app/libs/README.md)
+app/libs/*.aar
+app/libs/*.jar
+
+# signing keys — never commit
+keys/
+*.pk8
+*.pem
+*.jks
+*.keystore
+
+# model, logs, device backups
+model/
+logs/
+backup_*/
+hu_diag_*.txt
+*.log
+install_system_apply_last.log
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db

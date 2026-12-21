@@ -1,0 +1,12 @@
+# Car control daemon for ChanganVoice (root binder bridge).
+# Provides abstract LocalSocket "changan_carctl" for com.changan.voiceassistant (uid 10084).
+# Dex source: /data/local/tmp/carctl.dex (test) or /system/bin/carctl.dex (installed).
+service carctl_daemon /system/bin/sh /system/bin/carctl_daemon.sh
+    class late_start
+    user root
+    group root system
+    seclabel u:r:su:s0
+    disabled
+
+on property:sys.boot_completed=1
+    start carctl_daemon
