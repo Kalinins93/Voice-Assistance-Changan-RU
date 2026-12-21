@@ -396,6 +396,30 @@ public class CommandRouter {
             speak(tts, "Открываю YouTube.");
             return new Result(true, "YouTube");
         }
+        boolean wantVk = containsAny(t, "вк видео", "в к видео", "вк видос", "видео вк",
+                "вконтакте", "vk видео", "vk video", "vk") || containsWord(t, "вк");
+        boolean wantTv = containsAny(t, "телик", "телек", "тилек", "лайм", "lime",
+                "телевизор") || containsWord(t, "тв");
+        if (wantVk || wantTv) {
+            StringBuilder opened = new StringBuilder();
+            if (wantVk && ex.launchApp("com.vk.vkvideo")) {
+                opened.append("VK Видео");
+            }
+            if (wantTv) {
+                boolean tvOk = ex.launchApp("limehd.ru.lite");
+                if (!tvOk) {
+                    tvOk = ex.launchComponent("limehd.ru.lite", "limehd.ru.ctv.MainActivity");
+                }
+                if (tvOk) {
+                    if (opened.length() > 0) opened.append(" и ");
+                    opened.append("Телик");
+                }
+            }
+            if (opened.length() > 0) {
+                speak(tts, "Открываю " + opened + ".");
+                return new Result(true, "Приложение: " + opened);
+            }
+        }
         if (containsAny(t, "климат", "кондиционер")) {
             ex.launchApp(firstInstalled("com.wt.airconditioner", "com.wt.vehiclesetting"));
             speak(tts, "Открываю климат.");
@@ -574,6 +598,11 @@ public class CommandRouter {
     private static boolean containsAny(String t, String... needles) {
         for (String n : needles) if (t.contains(n)) return true;
         return false;
+    }
+
+    /** Ищет слово целиком: «вк» не должен срабатывать на «включи». */
+    private static boolean containsWord(String t, String word) {
+        return (" " + t + " ").contains(" " + word + " ");
     }
 
     private static boolean startsWithAny(String t, String... needles) {
