@@ -28,7 +28,7 @@ import java.io.File;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-public class VoiceService extends Service implements RecognitionListener {
+public class VoiceService extends Service {
     private static final String TAG = "ChanganVoice";
     public static final String ACTION_START_LISTEN = "com.changan.voiceassistant.action.START_LISTEN";
     public static final String ACTION_PRELOAD = "com.changan.voiceassistant.action.PRELOAD";
@@ -39,8 +39,13 @@ public class VoiceService extends Service implements RecognitionListener {
     public static final String EXTRA_STATE = "state";
 
     private static final float SAMPLE_RATE = 16000.0f;
-    private static final long AUTO_CLOSE_OK_MS = 2500L;
-    private static final long AUTO_CLOSE_ERR_MS = 1200L;
+    // Оверлей обещает «Закроется через 10 сек» — держим это же значение.
+    private static final long AUTO_CLOSE_OK_MS = 10000L;
+    private static final long AUTO_CLOSE_ERR_MS = 10000L;
+    // Vosk отдаёт onResult на первой же паузе, поэтому не выполняем сегмент
+    // сразу: копим текст, пока 1.2 с не будет тишины/новых сегментов.
+    private static final long RESULT_SETTLE_MS = 1200L;
+    private static final long LISTEN_TIMEOUT_MS = 8000L;
     // Ограничение грамматики Vosk списком команд. При ошибке распознаватель
     // автоматически падает обратно на свободное распознавание.
     private static final boolean USE_GRAMMAR = true;
@@ -57,6 +62,9 @@ public class VoiceService extends Service implements RecognitionListener {
     private volatile String pendingListenSource = null;
     private volatile boolean listening = false;
     private volatile boolean handledThisSession = false;
+    private final StringBuilder sessionText = new StringBuilder();
+    private String lastPartial = "";
+    private int sessionGen = 0;
     private AudioManager audioManager;
     private AudioFocusRequest audioFocusRequest;
     private ToneGenerator toneGenerator;
@@ -150,8 +158,11 @@ public class VoiceService extends Service implements RecognitionListener {
         if (ACTION_STOP_LISTEN.equals(action)) {
             pendingListenSource = null;
             stopListeningInternal("stop");
-            broadcastStatus("idle", "Остановлено");
-            scheduleAutoClose("stopped");
+            if (!handledThisSession) {
+                handledThisSession = true;
+                broadcastStatus("idle", "Остановлено");
+                scheduleAutoClose("stopped");
+            }
             return START_NOT_STICKY;
         }
         if (!ACTION_START_LISTEN.equals(action)) {
@@ -431,6 +442,9 @@ public class VoiceService extends Service implements RecognitionListener {
         stopListeningInternal(null);
         cancelAutoClose();
         handledThisSession = false;
+        sessionText.setLength(0);
+        lastPartial = "";
+        final int gen = sessionGen;
         try {
             Recognizer rec;
             if (USE_GRAMMAR) {
@@ -448,17 +462,44 @@ public class VoiceService extends Service implements RecognitionListener {
             speechService = new SpeechService(rec, SAMPLE_RATE);
             requestDucking();
             playStartBeep();
-            speechService.startListening(this);
+            boolean started = speechService.startListening(new RecognitionListener() {
+                @Override public void onPartialResult(String hypothesis) {
+                    if (gen != sessionGen) return;
+                    handlePartial(hypothesis);
+                }
+
+                @Override public void onResult(String hypothesis) {
+                    if (gen != sessionGen) return;
+                    handleSegment(hypothesis);
+                }
+
+                @Override public void onFinalResult(String hypothesis) {
+                    if (gen != sessionGen) return;
+                    handleFinal(hypothesis);
+                }
+
+                @Override public void onError(Exception exception) {
+                    if (gen != sessionGen) return;
+                    handleRecognizerError(exception);
+                }
+
+                @Override public void onTimeout() {
+                    if (gen != sessionGen) return;
+                    handleRecognizerTimeout();
+                }
+            });
+            if (!started) throw new IllegalStateException("SpeechService не запущен");
             listening = true;
             broadcastStatus("listening", "Слушаю... Говорите команду.");
             speakPlain("Слушаю");
             Log.i(TAG, "Recognizer started");
             main.removeCallbacks(autoStop);
-            main.postDelayed(autoStop, 8000);
+            main.postDelayed(autoStop, LISTEN_TIMEOUT_MS);
         } catch (Throwable t) {
             Log.e(TAG, "startRecognizer failed", t);
             listening = false;
             abandonDucking();
+            handledThisSession = true;
             broadcastStatus("error", "Ошибка микрофона/распознавания: " + t.getMessage());
             speakPlain("Ошибка микрофона.");
             scheduleAutoClose("start_error");
@@ -470,13 +511,22 @@ public class VoiceService extends Service implements RecognitionListener {
             Log.i(TAG, "Auto-stop listening timeout");
             stopListeningInternal("timeout");
             if (!handledThisSession) {
-                handledThisSession = true;
-                broadcastStatus("error", "Команда не распознана (таймаут)");
-                speakPlain("Команда не распознана");
-                scheduleAutoClose("timeout", false);
+                finishSession("timeout");
             }
         }
     };
+
+    private final Runnable settleRunnable = () -> {
+        if (handledThisSession) return;
+        Log.i(TAG, "Silence detected, finishing session");
+        stopListeningInternal("settled");
+        finishSession("settled");
+    };
+
+    private void scheduleSettle() {
+        main.removeCallbacks(settleRunnable);
+        main.postDelayed(settleRunnable, RESULT_SETTLE_MS);
+    }
 
     private final Runnable autoCloseRunnable = () -> {
         Log.i(TAG, "Auto-close overlay");
@@ -502,7 +552,9 @@ public class VoiceService extends Service implements RecognitionListener {
     }
 
     private void stopListeningInternal(String reason) {
+        sessionGen++;
         main.removeCallbacks(autoStop);
+        main.removeCallbacks(settleRunnable);
         try {
             if (speechService != null) {
                 speechService.stop();
@@ -520,87 +572,122 @@ public class VoiceService extends Service implements RecognitionListener {
         }
     }
 
-    @Override
-    public void onPartialResult(String hypothesis) {
+    private void handlePartial(String hypothesis) {
+        if (handledThisSession || !listening) return;
         String text = extractText(hypothesis, "partial");
-        if (text != null && !text.isEmpty()) {
-            broadcastStatus("listening", text);
-        }
+        if (text == null || text.isEmpty()) return;
+        if (text.equals(lastPartial)) return;
+        lastPartial = text;
+        Log.i(TAG, "Partial: " + text);
+        broadcastStatus("listening", text);
+        // Пока пользователь говорит, откладываем выполнение: иначе короткая
+        // пауза после «открой» обрежет «водительское окно».
+        scheduleSettle();
     }
 
-    @Override
-    public void onResult(String hypothesis) {
+    private void handleSegment(String hypothesis) {
         if (handledThisSession) return;
         String text = extractText(hypothesis, "text");
         if (text == null || text.isEmpty()) return;
-        Log.i(TAG, "Final: " + text);
-        broadcastStatus("result", text);
-        handleRecognized(text);
+        Log.i(TAG, "Segment: " + text);
+        appendSessionText(text);
+        lastPartial = "";
+        broadcastStatus("result", sessionText.toString());
+        scheduleSettle();
     }
 
-    @Override
-    public void onFinalResult(String hypothesis) {
+    private void handleFinal(String hypothesis) {
+        stopListeningInternal("final");
+        if (handledThisSession) return;
         String text = extractText(hypothesis, "text");
         if (text != null && !text.isEmpty()) {
             Log.i(TAG, "FinalResult: " + text);
-            if (!handledThisSession) {
-                broadcastStatus("result", text);
-                handleRecognized(text);
-            }
-        } else if (!handledThisSession) {
-            handledThisSession = true;
-            broadcastStatus("error", "Команда не распознана");
-            speakPlain("Команда не распознана");
-            scheduleAutoClose("empty_final", false);
+            appendSessionText(text);
         }
-        stopListeningInternal("final");
+        finishSession("final");
     }
 
-    @Override
-    public void onError(Exception exception) {
+    private void handleRecognizerError(Exception exception) {
         Log.e(TAG, "Recognizer error", exception);
-        if (!handledThisSession) {
+        stopListeningInternal("error");
+        if (handledThisSession) return;
+        if (composeSessionText().isEmpty()) {
             handledThisSession = true;
             broadcastStatus("error", "Ошибка распознавания: " + exception.getMessage());
+            speakPlain("Ошибка распознавания");
             scheduleAutoClose("error", false);
+        } else {
+            finishSession("error");
         }
-        stopListeningInternal("error");
     }
 
-    @Override
-    public void onTimeout() {
+    private void handleRecognizerTimeout() {
         Log.i(TAG, "Recognizer timeout");
         stopListeningInternal("timeout");
-        if (!handledThisSession) {
-            handledThisSession = true;
-            broadcastStatus("error", "Команда не распознана");
-            speakPlain("Команда не распознана");
-            scheduleAutoClose("timeout", false);
-        }
+        if (handledThisSession) return;
+        finishSession("timeout");
     }
 
-    private void handleRecognized(String text) {
+    private void appendSessionText(String text) {
+        String cur = text == null ? "" : text.trim();
+        if (cur.isEmpty()) return;
+        String existing = sessionText.toString();
+        if (!existing.isEmpty() && existing.endsWith(cur)) return;
+        if (sessionText.length() > 0) sessionText.append(' ');
+        sessionText.append(cur);
+    }
+
+    private String composeSessionText() {
+        StringBuilder sb = new StringBuilder(sessionText.toString().trim());
+        String p = lastPartial == null ? "" : lastPartial.trim();
+        if (!p.isEmpty()) {
+            String cur = sb.toString();
+            if (cur.isEmpty()) {
+                sb.append(p);
+            } else if (p.startsWith(cur)) {
+                sb.setLength(0);
+                sb.append(p);
+            } else if (!cur.endsWith(p)) {
+                sb.append(' ').append(p);
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    private void finishSession(String reason) {
         if (handledThisSession) return;
+        handledThisSession = true;
+        main.removeCallbacks(autoStop);
+        main.removeCallbacks(settleRunnable);
+        String text = composeSessionText();
+        sessionText.setLength(0);
+        lastPartial = "";
+        Log.i(TAG, "Session finished (" + reason + "): " + text);
+        if (text.isEmpty()) {
+            broadcastStatus("error", "Команда не распознана");
+            speakPlain("Команда не распознана");
+            scheduleAutoClose("empty_" + reason, false);
+            return;
+        }
+        broadcastStatus("result", text);
         try {
             CommandRouter.Result r = router.handle(text, this::speakPlain);
             if (r != null && r.handled) {
-                handledThisSession = true;
                 String reply = r.reply != null ? r.reply : "Выполнено";
                 broadcastStatus("handled", reply);
                 speakPlain(reply);
-                scheduleAutoClose("handled", true);
+                scheduleAutoClose("handled_" + reason, true);
             } else {
-                handledThisSession = true; // terminal
                 String reply = (r != null && r.reply != null) ? r.reply : ("Команда не распознана: " + text);
                 broadcastStatus("error", reply);
                 speakPlain("Команда не выполнена");
-                scheduleAutoClose("not_handled", false);
+                scheduleAutoClose("not_handled_" + reason, false);
             }
         } catch (Throwable t) {
             Log.e(TAG, "handleRecognized failed", t);
-            handledThisSession = true;
             broadcastStatus("error", "Ошибка команды: " + t.getMessage());
-            scheduleAutoClose("cmd_error", false);
+            speakPlain("Ошибка команды");
+            scheduleAutoClose("cmd_error_" + reason, false);
         }
     }
 
@@ -645,8 +732,9 @@ public class VoiceService extends Service implements RecognitionListener {
         // Overlay (works on top of other apps)
         try {
             if (overlay != null) {
-                if ("idle".equals(state) && !handledThisSession && !listening) {
-                    // don't force-show overlay for plain idle; auto-close handles it
+                if ("idle".equals(state)) {
+                    // idle не должен возвращать оверлей после его закрытия
+                    overlay.hide();
                 } else {
                     overlay.show(state, text);
                 }

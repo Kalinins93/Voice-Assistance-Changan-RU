@@ -4,6 +4,8 @@ import android.content.Context;
 import android.util.Log;
 
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class CommandRouter {
     private static final String TAG = "ChanganVoice";
@@ -162,8 +164,8 @@ public class CommandRouter {
     }
 
     private Result tryClimate(String t, ActionExecutor.ServiceCallback tts) {
-        boolean mentionsClimate = containsAny(t, "климат", "кондиционер", "печк", "обогрев", "вентилят",
-                "температур", "холод", "тепло", "жарко", "дуть", "обдув");
+        boolean mentionsClimate = containsAny(t, "климат", "кондиционер", "кондей", "печк", "обогрев", "вентилят",
+                "температур", "градус", "холод", "тепло", "жарко", "душно", "дуть", "обдув");
         if (!mentionsClimate) return null;
 
         String action = "CLIMATE";
@@ -171,9 +173,18 @@ public class CommandRouter {
         String reply = "Открываю климат.";
         String daemonCmd = null;
 
-        if (containsAny(t, "выключи климат", "выключи кондиционер", "климат выкл", "кондиционер выкл")) {
+        boolean off = containsAny(t, "выключи", "отключи", "выкл");
+        int temp = parseTemperature(t);
+        if (temp >= 16 && temp <= 32 && !off) {
+            // «поставь кондиционер на 25 градусов», «температура двадцать пять»
+            action = "CLIMATE_TEMP_SET";
+            reply = "Ставлю температуру " + temp + " градусов.";
+            daemonCmd = "temp driver " + temp;
+        } else if (containsAny(t, "выключи климат", "выключи кондиционер", "выключи печку",
+                "климат выкл", "кондиционер выкл")) {
             action = "CLIMATE_OFF"; reply = "Выключаю климат."; daemonCmd = "ac off";
-        } else if (containsAny(t, "включи климат", "включи кондиционер", "климат вкл", "кондиционер вкл")) {
+        } else if (containsAny(t, "включи климат", "включи кондиционер", "включи печку",
+                "климат вкл", "кондиционер вкл")) {
             action = "CLIMATE_ON"; reply = "Включаю климат."; daemonCmd = "ac on";
         } else if (containsAny(t, "температур выше", "теплее", "потеплее", "прибавь температуру", "сделай теплее", "холодно")) {
             action = "CLIMATE_TEMP_UP"; reply = "Повышаю температуру."; daemonCmd = "temp driver up";
@@ -187,17 +198,6 @@ public class CommandRouter {
             action = "CLIMATE_FAN_DOWN"; reply = "Уменьшаю обдув."; daemonCmd = "fan down";
         } else if (containsAny(t, "рециркуляц")) {
             action = "CLIMATE_RECIRC"; reply = "Переключаю рециркуляцию."; daemonCmd = "recirc in";
-        } else {
-            // "поставь температуру 22", "температура 23", "22 градуса"
-            java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?:температур[аыуе]?\\s*)?(\\d{2})(?:\\s*градус)?").matcher(t);
-            if (containsAny(t, "температур", "градус") && m.find()) {
-                try {
-                    int deg = Integer.parseInt(m.group(1));
-                    if (deg >= 16 && deg <= 32) {
-                        action = "CLIMATE_TEMP_SET"; reply = "Ставлю температуру " + deg + "."; daemonCmd = "temp driver " + deg;
-                    }
-                } catch (Throwable ignored) {}
-            }
         }
 
         boolean ok = false;
@@ -414,6 +414,76 @@ public class CommandRouter {
 
     private void speak(ActionExecutor.ServiceCallback tts, String text) {
         try { if (tts != null) tts.onSpeak(text); } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Достаёт целевую температуру 16..32 из фразы: цифрами («на 25 градусов»)
+     * или словами («на двадцать пять градусов»). Возвращает -1, если числа нет.
+     */
+    private static int parseTemperature(String t) {
+        if (t == null || t.isEmpty()) return -1;
+        Matcher m = Pattern.compile("(?<!\\d)(\\d{1,2})(?!\\d)").matcher(t);
+        while (m.find()) {
+            try {
+                int v = Integer.parseInt(m.group(1));
+                if (v >= 16 && v <= 32) return v;
+            } catch (Throwable ignored) {}
+        }
+        String[] tokens = t.split("\\s+");
+        int tens = -1;
+        for (String tok : tokens) {
+            int tensValue = tensNumber(tok);
+            if (tensValue > 0) {
+                if (tens >= 16 && tens <= 32) return tens;
+                tens = tensValue;
+                continue;
+            }
+            int unit = unitNumber(tok);
+            if (unit >= 0) {
+                if (tens > 0) {
+                    int v = tens + unit;
+                    if (v >= 16 && v <= 32) return v;
+                    tens = -1;
+                }
+                continue;
+            }
+            int teen = teenNumber(tok);
+            if (teen > 0) {
+                if (tens >= 16 && tens <= 32) return tens;
+                return teen;
+            }
+            if (tens >= 16 && tens <= 32) return tens;
+            tens = -1;
+        }
+        return (tens >= 16 && tens <= 32) ? tens : -1;
+    }
+
+    private static int tensNumber(String w) {
+        if ("двадцать".equals(w)) return 20;
+        if ("тридцать".equals(w)) return 30;
+        return -1;
+    }
+
+    private static int teenNumber(String w) {
+        if ("шестнадцать".equals(w)) return 16;
+        if ("семнадцать".equals(w)) return 17;
+        if ("восемнадцать".equals(w)) return 18;
+        if ("девятнадцать".equals(w)) return 19;
+        return -1;
+    }
+
+    private static int unitNumber(String w) {
+        if ("ноль".equals(w)) return 0;
+        if ("один".equals(w) || "одна".equals(w)) return 1;
+        if ("два".equals(w) || "две".equals(w)) return 2;
+        if ("три".equals(w)) return 3;
+        if ("четыре".equals(w)) return 4;
+        if ("пять".equals(w)) return 5;
+        if ("шесть".equals(w)) return 6;
+        if ("семь".equals(w)) return 7;
+        if ("восемь".equals(w)) return 8;
+        if ("девять".equals(w)) return 9;
+        return -1;
     }
 
     private static String normalize(String s) {

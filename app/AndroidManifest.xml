@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.changan.voiceassistant"
-    android:versionCode="7"
-    android:versionName="1.7-ru-mvp-user">
+    android:versionCode="8"
+    android:versionName="1.8-ru-mvp-user">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="28" />
 
@@ -59,13 +59,6 @@
                 <action android:name="android.intent.action.ASSIST" />
                 <action android:name="android.speech.action.VOICE_SEARCH_HANDS_FREE" />
                 <action android:name="android.speech.action.WEB_SEARCH" />
-            </intent-filter>
-            <intent-filter android:priority="999">
-                <action android:name="com.tencent.wecarspeech.vframework.WECARSPEECH_VFRAMEWORK_BROADCAST" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="com.tencent.wecarspeech.Launch" />
-                <action android:name="com.incall.action.VOICE_WAKEUP" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
