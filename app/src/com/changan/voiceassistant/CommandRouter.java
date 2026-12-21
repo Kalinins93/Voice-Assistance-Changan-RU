@@ -1,6 +1,7 @@
 package com.changan.voiceassistant;
 
 import android.content.Context;
+import android.media.AudioManager;
 import android.util.Log;
 
 import java.util.Locale;
@@ -32,6 +33,10 @@ public class CommandRouter {
         String t = normalize(rawText);
         Log.i(TAG, "CMD: " + t);
         if (t.isEmpty()) return new Result(false, "Я не расслышала команду.");
+
+        // Named online radio station: "включи радио Европа Плюс", "включи DFM"
+        Result station = tryRadioStation(t, tts);
+        if (station != null) return station;
 
         // Pass-through: "в/на <приложение> ...", "открой ... и ..." with command payload
         Result pass = tryPassThrough(t, tts);
@@ -67,6 +72,51 @@ public class CommandRouter {
         }
 
         return new Result(false, "Команда не распознана: " + rawText);
+    }
+
+    /** Онлайн-станции WT Music: каноническое название и алиасы для распознавания. */
+    private static final String[][] STATIONS = {
+            {"Русское Радио", "русское радио", "русское"},
+            {"DFM", "dfm", "дфм", "ди эф эм", "диэфэм", "д ф м"},
+            {"Хит FM", "хит фм", "хит", "hit fm", "хит эф эм", "хитfm"},
+            {"Дорожное радио", "дорожное радио", "дорожное", "дорога"},
+            {"Шансон", "шансон", "радио шансон", "шансон радио"},
+            {"Европа Плюс", "европа плюс", "европа", "европу плюс", "европу"},
+            {"Радио Дача", "радио дача", "дача", "дачу", "радио дачу"},
+            {"Юмор FM", "юмор фм", "юмор", "юмор fm", "юмор эф эм", "юморfm"},
+            {"Комедия Радио", "комедия радио", "комедия", "комедию"},
+            {"Новое Радио", "новое радио", "новое"},
+            {"Маруся ФМ", "маруся фм", "маруся", "марусю", "маруся fm", "маруся эф эм"},
+            {"Вести ФМ", "вести фм", "вести", "вести fm", "вести эф эм"}
+    };
+
+    private Result tryRadioStation(String t, ActionExecutor.ServiceCallback tts) {
+        if (containsAny(t, "выключи", "отключи", "останови", "стоп", "пауза")) return null;
+        String station = findStation(t);
+        if (station == null) return null;
+        ex.sendBroadcastWithExtras("com.wt.music",
+                "com.changan.voiceassistant.action.PLAY_RADIO", t, station);
+        String reply = "Включаю " + station + ".";
+        Log.i(TAG, "radio station: " + station);
+        speak(tts, reply);
+        return new Result(true, "Радио: " + station);
+    }
+
+    private static String findStation(String t) {
+        String padded = " " + t + " ";
+        String best = null;
+        int bestLen = 0;
+        for (String[] station : STATIONS) {
+            String canonical = station[0];
+            for (int i = 1; i < station.length; i++) {
+                String alias = station[i];
+                if (alias.length() > bestLen && padded.contains(" " + alias + " ")) {
+                    bestLen = alias.length();
+                    best = canonical;
+                }
+            }
+        }
+        return best;
     }
 
     private Result tryPassThrough(String t, ActionExecutor.ServiceCallback tts) {
@@ -263,19 +313,45 @@ public class CommandRouter {
             speak(tts, "Выключаю радио.");
             return new Result(true, "Радио выкл");
         }
-        if (containsAny(t, "громче", "прибавь громк", "прибавь звук", "громкость выше")) {
-            ex.sendBroadcastTo("com.wt.media", "com.changan.voiceassistant.action.VOLUME_UP", t);
-            ex.sendBroadcastAll("com.changan.voiceassistant.action.VOLUME_UP", t);
+        if (containsAny(t, "громче", "прибавь громк", "прибавь звук", "громкость выше",
+                "увеличь громк", "увеличь звук", "добавь громк", "добавь звук")) {
+            boolean ok = applyVolume(1);
+            Log.i(TAG, "volume up -> " + ok);
             speak(tts, "Делаю громче.");
             return new Result(true, "Громче");
         }
-        if (containsAny(t, "тише", "убавь громк", "убавь звук", "громкость ниже")) {
-            ex.sendBroadcastTo("com.wt.media", "com.changan.voiceassistant.action.VOLUME_DOWN", t);
-            ex.sendBroadcastAll("com.changan.voiceassistant.action.VOLUME_DOWN", t);
+        if (containsAny(t, "тише", "убавь громк", "убавь звук", "громкость ниже",
+                "уменьши громк", "уменьши звук", "сбавь громк", "сбавь звук")) {
+            boolean ok = applyVolume(-1);
+            Log.i(TAG, "volume down -> " + ok);
             speak(tts, "Делаю тише.");
             return new Result(true, "Тише");
         }
         return null;
+    }
+
+    /**
+     * Меняет реальную громкость ГУ: сначала вендорский wt_audio_service
+     * (+1 громче / -1 тише), затем обычный STREAM_MUSIC как fallback.
+     */
+    private boolean applyVolume(int direction) {
+        if (CarVolumeController.step(ctx, direction)) {
+            Log.i(TAG, "volume " + (direction > 0 ? "up" : "down") + " via wt_audio_service");
+            return true;
+        }
+        try {
+            AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                        direction > 0 ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER,
+                        AudioManager.FLAG_SHOW_UI);
+                Log.i(TAG, "volume " + (direction > 0 ? "up" : "down") + " via AudioManager");
+                return true;
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "adjustStreamVolume failed", t);
+        }
+        return false;
     }
 
     private Result tryApps(String t, ActionExecutor.ServiceCallback tts) {

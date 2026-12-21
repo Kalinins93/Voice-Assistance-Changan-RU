@@ -72,6 +72,26 @@ public class ActionExecutor {
         }
     }
 
+    public void sendBroadcastWithExtras(String pkg, String action, String text, String station) {
+        try {
+            Intent i = new Intent(action);
+            if (pkg != null) i.setPackage(pkg);
+            if (text != null) {
+                i.putExtra("text", text);
+                i.putExtra("cmd", text);
+                i.putExtra("command", text);
+                i.putExtra("query", text);
+                i.putExtra("keyword", text);
+            }
+            if (station != null) i.putExtra("station", station);
+            ctx.sendBroadcast(i);
+            Log.i(TAG, "broadcast action=" + action + " pkg=" + pkg
+                    + " station=" + station + " text=" + text);
+        } catch (Throwable t) {
+            Log.e(TAG, "broadcast " + action, t);
+        }
+    }
+
     public void startServiceAction(String pkg, String action, String text) {
         try {
             Intent i = new Intent(action);
