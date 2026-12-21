@@ -12,7 +12,7 @@
 | APK | `build\VoiceAssistant-user.apk` (собирается `scripts\build.ps1`) |
 | Размер / MD5 | см. вывод `scripts\build.ps1` |
 | Пакет | `com.changan.voiceassistant` |
-| versionName | `1.7-ru-mvp-user` (versionCode 7) |
+| versionName | `1.9-ru-mvp-user` (versionCode 9) |
 | Подпись | наш AOSP platform-ключ (с прошивкой **не совпадает**) |
 | `sharedUserId` | **нет** (намеренно) |
 | ABI | только `arm64-v8a` (`lib/arm64-v8a/libvosk.so`, `libjnidispatch.so`) |

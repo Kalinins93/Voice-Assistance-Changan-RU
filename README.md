@@ -41,7 +41,7 @@ VoiceService (foreground service) ──► Vosk Recognizer (модель в /sd
         │                              ├─ legacy-трансляции в штатные пакеты (fallback)
         │                              └─ запуск приложений / передача им команды
         ▼
-OverlayUi (TYPE_APPLICATION_OVERLAY, окошко сверху) ── автозакрытие через 10 с
+OverlayUi (TYPE_APPLICATION_OVERLAY, окошко сверху) ── скрывается сразу после ответа/ошибки
 ```
 
 - Кнопка руля обрабатывается **активити**, а не только «системным» ресивером: на Android 9
@@ -175,7 +175,7 @@ app/
   res/…                         ресурсы (layout, drawable, values)
   src/com/changan/voiceassistant/
     VoiceEntryActivity.java     вход с кнопки руля (прозрачный, сразу finish)
-    VoiceService.java           foreground-сервис: Vosk, состояние, автозакрытие
+    VoiceService.java           foreground-сервис: Vosk, состояние, скрытие оверлея
     KeyButtonReceiver.java      BOOT_COMPLETED/медиа-кнопки/трансляции
     CommandRouter.java          разбор текста и выбор действия
     GrammarPhrases.java         список фраз для варианта с грамматикой

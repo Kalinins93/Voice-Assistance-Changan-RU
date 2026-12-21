@@ -39,9 +39,6 @@ public class VoiceService extends Service {
     public static final String EXTRA_STATE = "state";
 
     private static final float SAMPLE_RATE = 16000.0f;
-    // Оверлей обещает «Закроется через 10 сек» — держим это же значение.
-    private static final long AUTO_CLOSE_OK_MS = 10000L;
-    private static final long AUTO_CLOSE_ERR_MS = 10000L;
     // Vosk отдаёт onResult на первой же паузе, поэтому не выполняем сегмент
     // сразу: копим текст, пока 1.2 с не будет тишины/новых сегментов.
     private static final long RESULT_SETTLE_MS = 1200L;
@@ -161,7 +158,7 @@ public class VoiceService extends Service {
             if (!handledThisSession) {
                 handledThisSession = true;
                 broadcastStatus("idle", "Остановлено");
-                scheduleAutoClose("stopped");
+                closeNow("stopped");
             }
             return START_NOT_STICKY;
         }
@@ -172,7 +169,6 @@ public class VoiceService extends Service {
         }
         String source = intent.getStringExtra(EXTRA_SOURCE);
         handledThisSession = false;
-        cancelAutoClose();
         showOverlay("loading_model", "Подготовка...");
         ensureModelAndListen(source);
         return START_NOT_STICKY;
@@ -182,7 +178,6 @@ public class VoiceService extends Service {
     public void onDestroy() {
         pendingListenSource = null;
         stopListeningInternal("destroy");
-        cancelAutoClose();
         if (overlay != null) overlay.hide();
         try { stopForeground(true); } catch (Throwable ignored) {}
         if (tts != null) {
@@ -266,7 +261,7 @@ public class VoiceService extends Service {
                         } else if (!handledThisSession) {
                             handledThisSession = true;
                             broadcastStatus("error", "Ошибка загрузки модели");
-                            scheduleAutoClose("preload_failed", false);
+                            closeNow("preload_failed");
                         }
                         return;
                     }
@@ -291,7 +286,7 @@ public class VoiceService extends Service {
             Log.e(TAG, msg);
             broadcastStatus("no_model", msg);
             speakPlain("Модель распознавания не найдена.");
-            scheduleAutoClose("no_model");
+            closeNow("no_model");
             return;
         }
         final String path = modelDir.getAbsolutePath();
@@ -324,7 +319,7 @@ public class VoiceService extends Service {
                 pendingListenSource = null;
                 broadcastStatus("error", "Ошибка загрузки модели: " + t.getMessage());
                 speakPlain("Ошибка загрузки модели.");
-                scheduleAutoClose("model_error");
+                closeNow("model_error");
             } finally {
                 loadingModel.set(false);
             }
@@ -435,12 +430,12 @@ public class VoiceService extends Service {
     private void startRecognizer() {
         pendingListenSource = null;
         if (model == null) {
+            handledThisSession = true;
             broadcastStatus("error", "Модель не загружена");
-            scheduleAutoClose("no_model_loaded");
+            closeNow("no_model_loaded");
             return;
         }
         stopListeningInternal(null);
-        cancelAutoClose();
         handledThisSession = false;
         sessionText.setLength(0);
         lastPartial = "";
@@ -502,7 +497,7 @@ public class VoiceService extends Service {
             handledThisSession = true;
             broadcastStatus("error", "Ошибка микрофона/распознавания: " + t.getMessage());
             speakPlain("Ошибка микрофона.");
-            scheduleAutoClose("start_error");
+            closeNow("start_error");
         }
     }
 
@@ -528,27 +523,13 @@ public class VoiceService extends Service {
         main.postDelayed(settleRunnable, RESULT_SETTLE_MS);
     }
 
-    private final Runnable autoCloseRunnable = () -> {
-        Log.i(TAG, "Auto-close overlay");
+    private void closeNow(String reason) {
+        Log.i(TAG, "Close overlay now (" + reason + ")");
+        main.removeCallbacks(autoStop);
+        main.removeCallbacks(settleRunnable);
         if (overlay != null) overlay.hide();
         broadcastStatus("idle", "Готово");
         stopSelf();
-    };
-
-    private void scheduleAutoClose(String reason) {
-        scheduleAutoClose(reason, false);
-    }
-
-    private void scheduleAutoClose(String reason, boolean success) {
-        main.removeCallbacks(autoCloseRunnable);
-        long delay = success ? AUTO_CLOSE_OK_MS : AUTO_CLOSE_ERR_MS;
-        main.postDelayed(autoCloseRunnable, delay);
-        Log.i(TAG, "Scheduled auto-close in " + delay + "ms (" + reason + ")");
-    }
-
-
-    private void cancelAutoClose() {
-        main.removeCallbacks(autoCloseRunnable);
     }
 
     private void stopListeningInternal(String reason) {
@@ -615,7 +596,7 @@ public class VoiceService extends Service {
             handledThisSession = true;
             broadcastStatus("error", "Ошибка распознавания: " + exception.getMessage());
             speakPlain("Ошибка распознавания");
-            scheduleAutoClose("error", false);
+            closeNow("error");
         } else {
             finishSession("error");
         }
@@ -666,7 +647,7 @@ public class VoiceService extends Service {
         if (text.isEmpty()) {
             broadcastStatus("error", "Команда не распознана");
             speakPlain("Команда не распознана");
-            scheduleAutoClose("empty_" + reason, false);
+            closeNow("empty_" + reason);
             return;
         }
         broadcastStatus("result", text);
@@ -676,18 +657,18 @@ public class VoiceService extends Service {
                 String reply = r.reply != null ? r.reply : "Выполнено";
                 broadcastStatus("handled", reply);
                 speakPlain(reply);
-                scheduleAutoClose("handled_" + reason, true);
+                closeNow("handled_" + reason);
             } else {
                 String reply = (r != null && r.reply != null) ? r.reply : ("Команда не распознана: " + text);
                 broadcastStatus("error", reply);
                 speakPlain("Команда не выполнена");
-                scheduleAutoClose("not_handled_" + reason, false);
+                closeNow("not_handled_" + reason);
             }
         } catch (Throwable t) {
             Log.e(TAG, "handleRecognized failed", t);
             broadcastStatus("error", "Ошибка команды: " + t.getMessage());
             speakPlain("Ошибка команды");
-            scheduleAutoClose("cmd_error_" + reason, false);
+            closeNow("cmd_error_" + reason);
         }
     }
 

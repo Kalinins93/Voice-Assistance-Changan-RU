@@ -26,7 +26,6 @@ public class OverlayUi {
     private TextView title;
     private TextView body;
     private TextView hint;
-    private final Runnable autoHide = this::hide;
 
     public OverlayUi(Context ctx) {
         this.ctx = ctx.getApplicationContext();
@@ -49,28 +48,12 @@ public class OverlayUi {
         });
     }
 
-    public void showTerminal(String state, String text, long delayMs) {
-        main.post(() -> {
-            show(state, text);
-            main.removeCallbacks(autoHide);
-            main.postDelayed(autoHide, delayMs);
-        });
-    }
-
     public void hide() {
         main.post(() -> {
-            main.removeCallbacks(autoHide);
             if (root != null) {
                 try { wm.removeView(root); } catch (Throwable ignored) {}
                 root = null;
             }
-        });
-    }
-
-    public void touch() {
-        main.post(() -> {
-            // keep visible while active; cancel pending auto-hide
-            main.removeCallbacks(autoHide);
         });
     }
 
@@ -147,9 +130,9 @@ public class OverlayUi {
         if ("listening".equals(st)) { color = "#2ECC71"; label = "Слушаю"; h = "Говорите команду"; }
         else if ("loading_model".equals(st)) { color = "#F5A623"; label = "Загрузка модели"; h = "Подождите..."; }
         else if ("result".equals(st)) { color = "#4DA3FF"; label = "Распознано"; h = "Выполняю..."; }
-        else if ("handled".equals(st)) { color = "#35D0C7"; label = "Готово"; h = "Закроется через 10 сек"; }
-        else if ("error".equals(st) || "no_model".equals(st)) { color = "#E05A4F"; label = "Ошибка"; h = "Закроется через 10 сек"; }
-        else if ("idle".equals(st)) { color = "#8B93A1"; label = "Готово"; h = "Закроется через 10 сек"; }
+        else if ("handled".equals(st)) { color = "#35D0C7"; label = "Готово"; h = ""; }
+        else if ("error".equals(st) || "no_model".equals(st)) { color = "#E05A4F"; label = "Ошибка"; h = ""; }
+        else if ("idle".equals(st)) { color = "#8B93A1"; label = "Готово"; h = ""; }
         stateDot.setBackground(makeBg(Color.parseColor(color), dp(6), 0, 0));
         title.setText(label);
         if (!TextUtils.isEmpty(text)) body.setText(text);
