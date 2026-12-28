@@ -269,6 +269,18 @@ public class CommandRouter {
     }
 
     private Result tryMedia(String t, ActionExecutor.ServiceCallback tts) {
+        // Bluetooth-музыка с телефона: должно проверяться раньше «включи музыку»,
+        // иначе «включи музыку на телефоне» запустит локальный WT Music.
+        if (!containsAny(t, "выключи", "отключи", "останови")
+                && containsAny(t, "блютус", "блютуз", "блутус", "блутуз", "blue tooth",
+                        "bluetooth", "музыку на телефоне", "музыка на телефоне",
+                        "музыку с телефона", "музыка с телефона", "телефонную музыку",
+                        "музыку по телефону", "музыка по телефону", "аудио с телефона")) {
+            ex.sendBroadcastTo("com.wt.music", "com.changan.voiceassistant.action.BT_MUSIC", t);
+            speak(tts, "Включаю музыку с телефона.");
+            Log.i(TAG, "bt music requested");
+            return new Result(true, "Bluetooth музыка");
+        }
         if (containsAny(t, "включи музыку", "музыку включи", "включи песн", "запусти музыку")) {
             ex.sendBroadcastTo("com.wt.music", "com.changan.voiceassistant.action.PLAY_MUSIC", t);
             ex.launchApp("com.wt.music");

@@ -47,11 +47,16 @@ final class CarVolumeController {
      */
     private static final int VOLUME_FLAGS = 0x1001;
 
+    /** Флаги для временного приглушения (без FLAG_SHOW_UI, чтобы не мигал оверлей). */
+    private static final int DUCK_FLAGS = 0x1000;
+
     /** Не дёргаем сервис слишком часто, если он ещё не поднялся после загрузки. */
     private static final long OPEN_RETRY_MS = 1000L;
 
     private static CarVolumeController sInstance;
     private static long sLastOpen = -OPEN_RETRY_MS;
+    private static boolean sDucked;
+    private static int sDuckedFrom = -1;
 
     private final IBinder mCar;
     private final int mGroupId;
@@ -80,6 +85,43 @@ final class CarVolumeController {
         CarVolumeController volume = get(context);
         if (volume == null) return -1;
         return volume.current();
+    }
+
+    /**
+     * Временно приглушает медиа-группу (примерно до 35% текущего уровня) на
+     * время записи голосовой команды. Исходное значение запоминается и
+     * возвращается в {@link #restoreDuck(Context)}.
+     *
+     * @return true, если громкость реально приглушена через wt_audio_service
+     */
+    static synchronized boolean duck(Context context) {
+        if (sDucked) return true;
+        CarVolumeController volume = get(context);
+        if (volume == null) return false;
+        int value = volume.current();
+        int low = volume.min();
+        int high = volume.max();
+        if (value <= low || high <= low) return false;
+        int target = low + (int) Math.round((value - low) * 0.35);
+        if (target >= value) target = value - 1;
+        if (target < low) target = low;
+        if (!volume.setVolume(target, DUCK_FLAGS)) return false;
+        sDucked = true;
+        sDuckedFrom = value;
+        Log.i(TAG, "car volume duck: " + value + " -> " + target + " of " + high);
+        return true;
+    }
+
+    /** Возвращает громкость, сохранённую в {@link #duck(Context)}. */
+    static synchronized void restoreDuck(Context context) {
+        if (!sDucked) return;
+        int from = sDuckedFrom;
+        sDucked = false;
+        sDuckedFrom = -1;
+        CarVolumeController volume = get(context);
+        if (volume == null || from < 0) return;
+        volume.setVolume(from, DUCK_FLAGS);
+        Log.i(TAG, "car volume restore: " + from + " now " + volume.current());
     }
 
     private static synchronized CarVolumeController get(Context context) {
@@ -194,21 +236,25 @@ final class CarVolumeController {
         if (target == value) {
             return true;
         }
+        return setVolume(target, VOLUME_FLAGS);
+    }
+
+    private boolean setVolume(int target, int flags) {
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         try {
             data.writeInterfaceToken(CAR_DESCRIPTOR);
             data.writeInt(mGroupId);
             data.writeInt(target);
-            data.writeInt(VOLUME_FLAGS);
+            data.writeInt(flags);
             if (!mCar.transact(TX_SET_GROUP_VOLUME, data, reply, 0)) {
                 return false;
             }
             reply.readException();
-            Log.i(TAG, "car volume: " + value + " -> " + target + " of " + high);
+            Log.i(TAG, "car volume: set " + target + " flags=" + flags);
             return true;
         } catch (Throwable error) {
-            Log.i(TAG, "car volume step failed: " + error);
+            Log.i(TAG, "car volume set failed: " + error);
             return false;
         } finally {
             reply.recycle();

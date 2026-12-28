@@ -65,6 +65,7 @@ public class VoiceService extends Service {
     private AudioManager audioManager;
     private AudioFocusRequest audioFocusRequest;
     private ToneGenerator toneGenerator;
+    private boolean carDucked = false;
 
     public static void preload(Context ctx) {
         try {
@@ -385,6 +386,15 @@ public class VoiceService extends Service {
     }
 
     private void requestDucking() {
+        // На этом ГУ музыка/радио не реагируют на AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+        // поэтому дополнительно приглушаем реальную медиа-громкость через
+        // вендорский wt_audio_service и возвращаем её в abandonDucking().
+        try {
+            carDucked = CarVolumeController.duck(this);
+            Log.i(TAG, "car duck=" + carDucked);
+        } catch (Throwable t) {
+            Log.w(TAG, "car duck failed", t);
+        }
         try {
             ensureAudio();
             if (audioManager == null) return;
@@ -411,6 +421,15 @@ public class VoiceService extends Service {
     }
 
     private void abandonDucking() {
+        if (carDucked) {
+            try {
+                CarVolumeController.restoreDuck(this);
+                Log.i(TAG, "car duck restored");
+            } catch (Throwable t) {
+                Log.w(TAG, "car duck restore failed", t);
+            }
+            carDucked = false;
+        }
         try {
             if (audioManager == null) return;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -547,7 +566,7 @@ public class VoiceService extends Service {
         speechService = null;
         boolean was = listening;
         listening = false;
-        if (was) abandonDucking();
+        if (was || carDucked) abandonDucking();
         if (reason != null && was) {
             Log.i(TAG, "Listening stopped: " + reason);
         }
